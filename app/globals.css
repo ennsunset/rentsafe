@@ -108,3 +108,5 @@ a { color: inherit; text-decoration: none; }
 }
 .card, .listing { transition: transform .2s, box-shadow .2s; }
 .card:hover, .listing:hover { transform: translateY(-4px); box-shadow: 0 12px 28px rgba(61,90,254,.12); }
+.btn:not(:disabled):hover { filter: brightness(1.1); transform: translateY(-1px); box-shadow: 0 6px 16px rgba(0,0,0,.12); }
+.btn { transition: filter .15s, transform .15s, box-shadow .15s; }

@@ -28,6 +28,7 @@ const LISTINGS = [
     location: "Tesano, near GCTU, Accra",
     beds: "2 in a room · Wi-Fi · Water included",
     priceSol: 0.1,
+    image: "/hostels/unity.jpg",
     gradient: "linear-gradient(135deg, #3d5afe, #7c8cff)",
   },
   {
@@ -36,6 +37,7 @@ const LISTINGS = [
     location: "Abelemkpe, Accra",
     beds: "4 in a room · Study area · Security",
     priceSol: 0.15,
+    image: "/hostels/bethel.jpg",
     gradient: "linear-gradient(135deg, #0ea5e9, #6ee7f9)",
   },
   {
@@ -44,6 +46,7 @@ const LISTINGS = [
     location: "Dzorwulu, Accra",
     beds: "1 in a room · AC · Kitchen",
     priceSol: 0.2,
+    image: "/hostels/royal.jpg",
     gradient: "linear-gradient(135deg, #8b5cf6, #f0abfc)",
   },
 ];
@@ -238,7 +241,15 @@ export default function Home() {
           <div className="grid-3">
             {LISTINGS.map((l) => (
               <div className="listing" key={l.id}>
-                <div className="listing-img" style={{ background: l.gradient }}>
+                <div
+                  className="listing-img"
+                  style={{
+                    // Photo on top; if the file is missing, the gradient underneath still shows
+                    backgroundImage: `linear-gradient(to top, rgba(0,0,0,.45), rgba(0,0,0,0) 60%), url(${l.image}), ${l.gradient}`,
+                    backgroundSize: "cover",
+                    backgroundPosition: "center",
+                  }}
+                >
                   <span className="pill" style={{ background: "rgba(255,255,255,.2)", color: "#fff" }}>Escrow protected</span>
                 </div>
                 <div className="listing-body">

@@ -106,3 +106,5 @@ a { color: inherit; text-decoration: none; }
   .booking { grid-template-columns: 1fr; }
   .cta { flex-direction: column; align-items: flex-start; padding: 32px; }
 }
+.card, .listing { transition: transform .2s, box-shadow .2s; }
+.card:hover, .listing:hover { transform: translateY(-4px); box-shadow: 0 12px 28px rgba(61,90,254,.12); }

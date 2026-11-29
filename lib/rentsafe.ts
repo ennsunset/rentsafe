@@ -100,3 +100,24 @@ export function decodeEscrow(data: Buffer): EscrowState {
     moveInDeadline: b.readBigInt64LE(88),
   };
 }
+
+export const ESCROW_SIZE = 97;
+
+export type EscrowEntry = { pubkey: PublicKey; state: EscrowState };
+
+// Fetch all escrows where the given wallet is the student (offset 8) or landlord (offset 40)
+export async function fetchEscrows(
+  connection: import("@solana/web3.js").Connection,
+  role: "student" | "landlord",
+  wallet: PublicKey
+): Promise<EscrowEntry[]> {
+  const accounts = await connection.getProgramAccounts(PROGRAM_ID, {
+    filters: [
+      { dataSize: ESCROW_SIZE },
+      { memcmp: { offset: role === "student" ? 8 : 40, bytes: wallet.toBase58() } },
+    ],
+  });
+  return accounts
+    .map((a) => ({ pubkey: a.pubkey, state: decodeEscrow(a.account.data as Buffer) }))
+    .sort((a, b) => Number(a.state.listingId - b.state.listingId));
+}

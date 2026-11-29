@@ -6,10 +6,10 @@ import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { LAMPORTS_PER_SOL, PublicKey, Transaction, TransactionInstruction } from "@solana/web3.js";
 import {
   confirmMoveInIx,
-  decodeEscrow,
   depositIx,
-  EscrowState,
-  findEscrow,
+  EscrowEntry,
+  fetchEscrows,
+  PROGRAM_ID,
   refundIx,
 } from "@/lib/rentsafe";
 
@@ -18,54 +18,53 @@ const WalletMultiButton = dynamic(
   { ssr: false }
 );
 
-// Demo listing. In a full version this comes from a listings database.
-const HOSTEL = {
-  name: "Unity Hall Annex, Room B12",
-  location: "Tesano, near GCTU, Accra",
-  priceSol: 0.1,
-};
+// Demo landlord wallet (devnet). In production each listing stores its verified landlord.
+const DEMO_LANDLORD = "3db77DEcPtKnnjkqGwFC3U1pABtT8EDpYHH1Wci3GLcJ";
 
-const card: React.CSSProperties = {
-  background: "#16161f",
-  border: "1px solid #2a2a3a",
-  borderRadius: 16,
-  padding: 20,
-  marginBottom: 16,
+const LISTINGS = [
+  {
+    id: 11,
+    name: "Unity Hall Annex, Room B12",
+    location: "Tesano, near GCTU, Accra",
+    beds: "2 in a room · Wi-Fi · Water included",
+    priceSol: 0.1,
+    gradient: "linear-gradient(135deg, #3d5afe, #7c8cff)",
+  },
+  {
+    id: 12,
+    name: "Bethel Court Hostel",
+    location: "Abelemkpe, Accra",
+    beds: "4 in a room · Study area · Security",
+    priceSol: 0.15,
+    gradient: "linear-gradient(135deg, #0ea5e9, #6ee7f9)",
+  },
+  {
+    id: 13,
+    name: "Royal Gate Residence",
+    location: "Dzorwulu, Accra",
+    beds: "1 in a room · AC · Kitchen",
+    priceSol: 0.2,
+    gradient: "linear-gradient(135deg, #8b5cf6, #f0abfc)",
+  },
+];
+
+const short = (k: PublicKey | string) => {
+  const s = typeof k === "string" ? k : k.toBase58();
+  return s.slice(0, 4) + "..." + s.slice(-4);
 };
-const input: React.CSSProperties = {
-  width: "100%",
-  boxSizing: "border-box",
-  background: "#0b0b12",
-  color: "#f2f2f7",
-  border: "1px solid #2a2a3a",
-  borderRadius: 10,
-  padding: "10px 12px",
-  fontSize: 14,
-  marginTop: 6,
-};
-const btn = (bg: string): React.CSSProperties => ({
-  background: bg,
-  color: "white",
-  border: "none",
-  borderRadius: 10,
-  padding: "12px 16px",
-  fontSize: 15,
-  fontWeight: 600,
-  cursor: "pointer",
-  flex: 1,
-});
+const listingName = (id: bigint) =>
+  LISTINGS.find((l) => BigInt(l.id) === id)?.name ?? `Booking #${id.toString()}`;
 
 export default function Home() {
   const { connection } = useConnection();
   const { publicKey, sendTransaction } = useWallet();
 
-  const [landlord, setLandlord] = useState("");
-  const [listingId, setListingId] = useState("1");
-  const [deadlineMinutes, setDeadlineMinutes] = useState("2");
-  const [escrow, setEscrow] = useState<EscrowState | null>(null);
+  const [windowMinutes, setWindowMinutes] = useState("2");
+  const [tab, setTab] = useState<"student" | "landlord">("student");
+  const [studentEscrows, setStudentEscrows] = useState<EscrowEntry[]>([]);
+  const [landlordEscrows, setLandlordEscrows] = useState<EscrowEntry[]>([]);
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
-  const [lastSig, setLastSig] = useState("");
+  const [toast, setToast] = useState<{ text: string; sig?: string } | null>(null);
   const [now, setNow] = useState(Math.floor(Date.now() / 1000));
 
   useEffect(() => {
@@ -74,15 +73,22 @@ export default function Home() {
   }, []);
 
   const refresh = useCallback(async () => {
-    if (!publicKey) return setEscrow(null);
-    try {
-      const pda = findEscrow(publicKey, BigInt(listingId || "0"));
-      const info = await connection.getAccountInfo(pda);
-      setEscrow(info ? decodeEscrow(info.data) : null);
-    } catch {
-      setEscrow(null);
+    if (!publicKey) {
+      setStudentEscrows([]);
+      setLandlordEscrows([]);
+      return;
     }
-  }, [connection, publicKey, listingId]);
+    try {
+      const [s, l] = await Promise.all([
+        fetchEscrows(connection, "student", publicKey),
+        fetchEscrows(connection, "landlord", publicKey),
+      ]);
+      setStudentEscrows(s);
+      setLandlordEscrows(l);
+    } catch (e) {
+      console.error(e);
+    }
+  }, [connection, publicKey]);
 
   useEffect(() => {
     refresh();
@@ -91,128 +97,287 @@ export default function Home() {
   async function send(ix: TransactionInstruction, label: string) {
     if (!publicKey) return;
     setBusy(true);
-    setMessage(`${label}: waiting for wallet approval...`);
+    setToast({ text: `${label}: approve in your wallet...` });
     try {
       const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash();
       const tx = new Transaction({ feePayer: publicKey, blockhash, lastValidBlockHeight }).add(ix);
       const sig = await sendTransaction(tx, connection);
-      setMessage(`${label}: confirming on Solana...`);
+      setToast({ text: `${label}: confirming on Solana...` });
       await connection.confirmTransaction({ signature: sig, blockhash, lastValidBlockHeight }, "confirmed");
-      setLastSig(sig);
-      setMessage(`${label}: done`);
+      setToast({ text: `${label}: done`, sig });
       await refresh();
     } catch (e: any) {
-      setMessage(`${label} failed: ${e?.message ?? String(e)}`);
+      setToast({ text: `${label} failed: ${e?.message ?? String(e)}` });
     } finally {
       setBusy(false);
     }
   }
 
-  function pay() {
+  function book(listing: (typeof LISTINGS)[number]) {
     if (!publicKey) return;
-    let landlordKey: PublicKey;
-    try {
-      landlordKey = new PublicKey(landlord.trim());
-    } catch {
-      return setMessage("Enter a valid landlord wallet address");
-    }
-    const lamports = BigInt(Math.round(HOSTEL.priceSol * LAMPORTS_PER_SOL));
-    const deadline = BigInt(Math.floor(Date.now() / 1000) + Number(deadlineMinutes || "2") * 60);
-    send(depositIx(publicKey, landlordKey, BigInt(listingId), lamports, deadline), "Pay into escrow");
+    const lamports = BigInt(Math.round(listing.priceSol * LAMPORTS_PER_SOL));
+    const deadline = BigInt(Math.floor(Date.now() / 1000) + Number(windowMinutes || "2") * 60);
+    send(
+      depositIx(publicKey, new PublicKey(DEMO_LANDLORD), BigInt(listing.id), lamports, deadline),
+      `Lock rent for ${listing.name}`
+    );
   }
 
-  function confirm() {
-    if (!publicKey || !escrow) return;
-    send(confirmMoveInIx(publicKey, escrow.landlord, BigInt(listingId)), "Confirm move-in");
+  const hasBooking = (id: number) => studentEscrows.some((e) => e.state.listingId === BigInt(id));
+  const totalLocked = studentEscrows.reduce((sum, e) => sum + Number(e.state.amount), 0) / LAMPORTS_PER_SOL;
+
+  function timeLeft(deadline: bigint) {
+    const s = Number(deadline) - now;
+    if (s <= 0) return null;
+    const d = Math.floor(s / 86400);
+    const h = Math.floor((s % 86400) / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const sec = s % 60;
+    return d > 0 ? `${d}d ${h}h` : h > 0 ? `${h}h ${m}m` : `${m}m ${sec}s`;
   }
 
-  function refund() {
-    if (!publicKey) return;
-    send(refundIx(publicKey, BigInt(listingId)), "Refund");
-  }
-
-  const secondsLeft = escrow ? Number(escrow.moveInDeadline) - now : 0;
-  const short = (k: PublicKey) => k.toBase58().slice(0, 4) + "..." + k.toBase58().slice(-4);
+  const rows = tab === "student" ? studentEscrows : landlordEscrows;
 
   return (
-    <main style={{ maxWidth: 560, margin: "0 auto", padding: "32px 20px" }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 24 }}>
-        <div>
-          <h1 style={{ margin: 0, fontSize: 28 }}>RentSafe</h1>
-          <p style={{ margin: "4px 0 0", color: "#9a9ab0", fontSize: 14 }}>
-            Your hostel rent stays locked until you move in.
-          </p>
+    <>
+      <div className="topbar">
+        <div className="wrap">
+          <span>Running on Solana devnet</span>
+          <a href={`https://explorer.solana.com/address/${PROGRAM_ID.toBase58()}?cluster=devnet`} target="_blank" rel="noreferrer">
+            Program {short(PROGRAM_ID)} ↗
+          </a>
         </div>
-        <WalletMultiButton />
       </div>
 
-      <div style={card}>
-        <div style={{ fontSize: 12, color: "#9a9ab0", textTransform: "uppercase", letterSpacing: 1 }}>Listing</div>
-        <h2 style={{ margin: "6px 0 2px", fontSize: 20 }}>{HOSTEL.name}</h2>
-        <div style={{ color: "#9a9ab0", fontSize: 14 }}>{HOSTEL.location}</div>
-        <div style={{ marginTop: 12, fontSize: 22, fontWeight: 700 }}>{HOSTEL.priceSol} SOL</div>
-      </div>
+      <nav className="nav">
+        <div className="wrap">
+          <a href="#" className="logo">
+            <span className="logo-mark">RS</span>
+            <span>
+              RentSafe
+              <small>Hostel escrow</small>
+            </span>
+          </a>
+          <div className="nav-links">
+            <a href="#how">How it works</a>
+            <a href="#listings">Hostels</a>
+            <a href="#bookings">My bookings</a>
+          </div>
+          <WalletMultiButton />
+        </div>
+      </nav>
 
-      {!publicKey ? (
-        <div style={card}>Connect your wallet (set to Devnet) to continue.</div>
-      ) : escrow ? (
-        <div style={card}>
-          <div style={{ fontSize: 12, color: "#9a9ab0", textTransform: "uppercase", letterSpacing: 1 }}>Escrow status</div>
-          <p style={{ fontSize: 18, fontWeight: 600, margin: "8px 0" }}>
-            {Number(escrow.amount) / LAMPORTS_PER_SOL} SOL locked
-          </p>
-          <p style={{ color: "#9a9ab0", fontSize: 14, margin: "4px 0" }}>Landlord: {short(escrow.landlord)}</p>
-          <p style={{ color: "#9a9ab0", fontSize: 14, margin: "4px 0 16px" }}>
-            {secondsLeft > 0
-              ? `Move-in deadline in ${Math.floor(secondsLeft / 60)}m ${secondsLeft % 60}s`
-              : "Deadline passed: you can take a refund"}
-          </p>
-          <div style={{ display: "flex", gap: 10 }}>
-            <button style={btn("#16a34a")} disabled={busy} onClick={confirm}>
-              I moved in: release rent
-            </button>
-            <button
-              style={{ ...btn("#dc2626"), opacity: secondsLeft > 0 ? 0.5 : 1 }}
-              disabled={busy || secondsLeft > 0}
-              onClick={refund}
-            >
-              Refund
-            </button>
+      <header className="hero">
+        <div className="wrap">
+          <div>
+            <span className="eyebrow">For students in Ghana</span>
+            <h1>Pay hostel rent only when the room is real.</h1>
+            <p>
+              RentSafe locks your rent in a Solana smart contract. The landlord gets paid the moment you move in,
+              and if they don&apos;t deliver by the deadline, you take your money back. No agent can run off with it.
+            </p>
+            <div className="hero-actions">
+              <a className="btn btn-primary" href="#listings">Find a hostel</a>
+              <a className="btn btn-ghost" href="#how">How it works</a>
+            </div>
+          </div>
+          <div className="mock">
+            <div className="mock-card">
+              <span className="pill pill-lock">● Rent locked in escrow</span>
+              <div className="mock-amount">0.1 SOL</div>
+              <div className="muted">Unity Hall Annex, Room B12</div>
+              <div className="mock-row"><span>Landlord</span><b style={{ color: "#1f2430" }}>{short(DEMO_LANDLORD)}</b></div>
+              <div className="mock-row"><span>Move-in deadline</span><b style={{ color: "#1f2430" }}>15 Jan</b></div>
+            </div>
+            <div className="steps-mini">
+              <div className="step-mini"><span className="step-dot">1</span>Student locks rent on-chain</div>
+              <div className="step-mini"><span className="step-dot" style={{ background: "#16a34a" }}>2</span>Moves in, confirms, landlord is paid</div>
+              <div className="step-mini"><span className="step-dot" style={{ background: "#e5484d" }}>3</span>No room by deadline? Full refund</div>
+            </div>
           </div>
         </div>
-      ) : (
-        <div style={card}>
-          <label style={{ fontSize: 14 }}>
-            Landlord wallet address
-            <input style={input} value={landlord} onChange={(e) => setLandlord(e.target.value)} placeholder="Landlord's Solana address" />
-          </label>
-          <div style={{ display: "flex", gap: 10, marginTop: 12 }}>
-            <label style={{ fontSize: 14, flex: 1 }}>
-              Booking ID
-              <input style={input} value={listingId} onChange={(e) => setListingId(e.target.value.replace(/\D/g, ""))} />
-            </label>
-            <label style={{ fontSize: 14, flex: 1 }}>
-              Move-in window (minutes)
-              <input style={input} value={deadlineMinutes} onChange={(e) => setDeadlineMinutes(e.target.value.replace(/\D/g, ""))} />
-            </label>
+      </header>
+
+      <section className="section section-alt" id="how">
+        <div className="wrap">
+          <div className="section-head">
+            <h2>How RentSafe works</h2>
+            <p>Neither side has to trust the other. The rules live in a program on Solana that nobody can change or bypass.</p>
           </div>
-          <button style={{ ...btn("#7c3aed"), width: "100%", marginTop: 16 }} disabled={busy} onClick={pay}>
-            Pay {HOSTEL.priceSol} SOL into escrow
-          </button>
+          <div className="grid-3">
+            <div className="card">
+              <div className="icon-box" style={{ background: "#eef1ff", color: "#3d5afe" }}>1</div>
+              <h3>Lock your rent</h3>
+              <p>Pick a hostel and pay into an escrow account tied to your wallet and booking. The landlord can see it&apos;s locked, but can&apos;t touch it yet.</p>
+            </div>
+            <div className="card">
+              <div className="icon-box" style={{ background: "#e7f8ee", color: "#16a34a" }}>2</div>
+              <h3>Move in and confirm</h3>
+              <p>When you arrive and the room matches the listing, tap confirm. The rent is released to the landlord instantly.</p>
+            </div>
+            <div className="card">
+              <div className="icon-box" style={{ background: "#fdecec", color: "#e5484d" }}>3</div>
+              <h3>Or get refunded</h3>
+              <p>If the room isn&apos;t real or isn&apos;t ready by the move-in deadline, you reclaim every pesewa of your rent yourself.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="section" id="listings">
+        <div className="wrap">
+          <div className="section-head">
+            <h2>Hostels near campus</h2>
+            <p>Every booking is protected by escrow. Prices are in devnet SOL for this demo.</p>
+          </div>
+          <div className="demo-bar">
+            Demo move-in window
+            <input value={windowMinutes} onChange={(e) => setWindowMinutes(e.target.value.replace(/\D/g, ""))} />
+            minutes
+          </div>
+          <div className="grid-3">
+            {LISTINGS.map((l) => (
+              <div className="listing" key={l.id}>
+                <div className="listing-img" style={{ background: l.gradient }}>
+                  <span className="pill" style={{ background: "rgba(255,255,255,.2)", color: "#fff" }}>Escrow protected</span>
+                </div>
+                <div className="listing-body">
+                  <h3>{l.name}</h3>
+                  <div className="muted">{l.location}</div>
+                  <div className="muted">{l.beds}</div>
+                  <div className="price">{l.priceSol} SOL <span>/ semester</span></div>
+                  <button
+                    className="btn btn-primary"
+                    style={{ marginTop: "auto" }}
+                    disabled={!publicKey || busy || hasBooking(l.id)}
+                    onClick={() => book(l)}
+                  >
+                    {!publicKey ? "Connect wallet to book" : hasBooking(l.id) ? "Rent locked ✓" : "Book with escrow"}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      <section className="section section-alt" id="bookings">
+        <div className="wrap">
+          <div className="section-head">
+            <h2>My bookings</h2>
+            <p>
+              {publicKey
+                ? `${totalLocked} SOL of your rent is currently protected in escrow.`
+                : "Connect your wallet (set to Devnet) to see your bookings."}
+            </p>
+          </div>
+          <div style={{ textAlign: "center" }}>
+            <div className="tabs">
+              <button className={`tab ${tab === "student" ? "active" : ""}`} onClick={() => setTab("student")}>As a student</button>
+              <button className={`tab ${tab === "landlord" ? "active" : ""}`} onClick={() => setTab("landlord")}>As a landlord</button>
+            </div>
+          </div>
+
+          {rows.length === 0 ? (
+            <div className="empty">
+              {tab === "student" ? "No active bookings. Book a hostel above to lock your rent." : "No rent is locked for this wallet as a landlord yet."}
+            </div>
+          ) : (
+            rows.map(({ pubkey, state }) => {
+              const left = timeLeft(state.moveInDeadline);
+              return (
+                <div className="booking" key={pubkey.toBase58()}>
+                  <div>
+                    <b>{listingName(state.listingId)}</b>
+                    <div className="muted">
+                      {tab === "student" ? `Landlord ${short(state.landlord)}` : `Student ${short(state.student)}`}
+                    </div>
+                  </div>
+                  <div>
+                    <b>{Number(state.amount) / LAMPORTS_PER_SOL} SOL</b>
+                    <div className="muted">locked in escrow</div>
+                  </div>
+                  <div>
+                    {left ? (
+                      <span className="pill pill-lock">Move-in due in {left}</span>
+                    ) : (
+                      <span className="pill pill-back">Deadline passed</span>
+                    )}
+                  </div>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    {tab === "student" ? (
+                      <>
+                        <button
+                          className="btn btn-green btn-sm"
+                          disabled={busy}
+                          onClick={() => send(confirmMoveInIx(publicKey!, state.landlord, state.listingId), "Confirm move-in")}
+                        >
+                          I moved in
+                        </button>
+                        <button
+                          className="btn btn-red btn-sm"
+                          disabled={busy || !!left}
+                          onClick={() => send(refundIx(publicKey!, state.listingId), "Refund")}
+                        >
+                          Refund
+                        </button>
+                      </>
+                    ) : (
+                      <span className="pill pill-ok">Paid when student confirms</span>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </section>
+
+      <section className="section">
+        <div className="wrap">
+          <div className="cta">
+            <div>
+              <h2>Own a hostel?</h2>
+              <p>Students trust listings they can pay safely. Get your rent the moment a tenant moves in.</p>
+            </div>
+            <a className="btn" href="#bookings" onClick={() => setTab("landlord")}>Open landlord view</a>
+          </div>
+        </div>
+      </section>
+
+      <footer className="footer">
+        <div className="wrap">
+          <div className="footer-grid">
+            <div>
+              <div className="logo"><span className="logo-mark">RS</span>RentSafe</div>
+              <p style={{ marginTop: 14, lineHeight: 1.6 }}>Hostel rent escrow for students, built on Solana.</p>
+            </div>
+            <div>
+              <h4>Product</h4>
+              <a href="#how">How it works</a>
+              <a href="#listings">Hostels</a>
+              <a href="#bookings">My bookings</a>
+            </div>
+            <div>
+              <h4>On-chain</h4>
+              <a href={`https://explorer.solana.com/address/${PROGRAM_ID.toBase58()}?cluster=devnet`} target="_blank" rel="noreferrer">Program on Explorer</a>
+              <a href="https://github.com/ennsunset/rentsafe" target="_blank" rel="noreferrer">Source on GitHub</a>
+            </div>
+          </div>
+          <div className="copy">© 2026 RentSafe. Built for the Dev3pack Solana hackathon. Devnet demo.</div>
+        </div>
+      </footer>
+
+      {toast && (
+        <div className="toast" onClick={() => !busy && setToast(null)}>
+          {toast.text}
+          {toast.sig && (
+            <a href={`https://explorer.solana.com/tx/${toast.sig}?cluster=devnet`} target="_blank" rel="noreferrer">
+              View transaction on Solana Explorer ↗
+            </a>
+          )}
         </div>
       )}
-
-      {message && <div style={{ ...card, fontSize: 14 }}>{message}</div>}
-      {lastSig && (
-        <a
-          href={`https://explorer.solana.com/tx/${lastSig}?cluster=devnet`}
-          target="_blank"
-          rel="noreferrer"
-          style={{ color: "#a78bfa", fontSize: 14 }}
-        >
-          View last transaction on Solana Explorer
-        </a>
-      )}
-    </main>
+    </>
   );
 }

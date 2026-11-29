@@ -12,6 +12,10 @@ Students in Ghana often pay hostel rent upfront to agents or landlords they have
 
 Neither side has to trust the other. The landlord can see the rent is locked before handing over keys, and the student never pays for a room that does not exist.
 
+## Live demo
+
+https://rentsafe-rosy.vercel.app
+
 ## Program
 
 - Network: Solana devnet
